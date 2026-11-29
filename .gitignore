@@ -28,8 +28,3 @@ desktop.ini
 
 # Generated result artifacts that are not source data or report figures
 Research Papers/
-results/checkpoints/
-results/examples/
-results/reproducibility_figures/
-results/reproducibility_examples/
-task.md
