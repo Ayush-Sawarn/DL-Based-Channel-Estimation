@@ -25,6 +25,24 @@ The paper does not publish its pilot indices, MATLAB seed, or SNR allocation.
 The choices in the script are therefore reproducible defaults, not claims about
 the authors' unpublished implementation.
 
+## Generate robustness test sets
+
+`generate_robustness_dataset.m` creates test-only datasets for EPA2, EPA4,
+and EPA7 at the same 24- or 48-pilot grids used by the saved AttRNet and
+PACE-Net checkpoints. It generates 800 samples at each of 0, 5, 10, 15, and
+20 dB. The profiles use the same Doppler, pilot locations, SNR allocation,
+random seeds, and path-gain normalization. For example:
+
+```matlab
+addpath('matlab')
+generate_robustness_dataset(24, 'EPA2', 'data/robustness/EPA2_24.mat')
+```
+
+The file records the test conditions and assumptions in its metadata. The paper
+does not state how its two- and four-path EPA variants are constructed; this
+implementation uses the first 2/4 EPA taps. See the root README for commands
+to generate the full set and evaluate both model families.
+
 ## Import and verify in Python
 
 After uploading the `.mat` file into the project workspace, convert it without

@@ -1,12 +1,29 @@
-# Deep Learning Based Channel Estimation for OFDM
+# OFDM Channel Estimation: AttRNet and PACE-Net
 
-This project reproduces the AttRNet-Conv and AttRNet-FC channel estimators from Gao et al., *Deep Residual Learning With Attention Mechanism for OFDM Channel Estimation*. It builds MATLAB EPA-OFDM datasets, trains PyTorch models, and compares test-set MSE against approximate values digitized from the paper's plots.
+This project reproduces AttRNet-FC and AttRNet-Conv from Gao et al., *Deep Residual Learning With Attention Mechanism for OFDM Channel Estimation*, and implements PACE-Net as a second channel estimator. Work so far covers dataset generation, AttRNet replication, PACE-Net training and comparison, and EPA channel-robustness experiments. The next planned direction is IRS-assisted SISO channel estimation.
 
-## Progress so far
+## 1. Dataset generation
 
-### AttRNet baseline
+The main experiments use MATLAB-generated SISO OFDM data. Each example contains noisy LS channel observations at pilot positions and the corresponding full channel target:
 
-The baseline has been trained and evaluated for both attention variants at both pilot counts. The runs use the MATLAB-generated EPA datasets, 100 epochs, Adam with learning rate 0.001, batch size 128, and eight feature channels.
+```text
+pilot input: [2, pilot-frequency positions, pilot-time positions]
+target:      [2, 72 subcarriers, 14 OFDM symbols]
+```
+
+The two channels store real and imaginary parts. The generator uses LTE Toolbox's `lteFadingChannel`, the EPA 7-path profile, a 2.5 GHz carrier, 50 km/h receiver speed, 15 kHz subcarrier spacing, QPSK, and a 16-sample cyclic prefix. The derived sample rate is 1.08 MHz and the maximum Doppler is about 115.82 Hz.
+
+Each pilot-count dataset contains 20,000 examples: 12,000 training, 4,000 validation, and 4,000 test samples. SNR values are 0, 5, 10, 15, and 20 dB, evenly allocated within each split. The project has data for 12, 16, 24, and 48 pilots. The 24- and 48-pilot counts are those reported in the AttRNet paper; 12 and 16 are additional reduced-overhead experiments.
+
+Pilots use evenly spaced rectangular grids: four pilot-time positions and 3, 4, 6, or 12 pilot-frequency positions for 12, 16, 24, or 48 pilots. The paper does not specify pilot coordinates, SNR allocation, or random seeds, so these are recorded project choices rather than claims about the authors' unpublished setup.
+
+Dataset-generation and import details are in [`DATA_GENERATION_README.md`](DATA_GENERATION_README.md) and [`matlab/README.md`](matlab/README.md). The main MATLAB generator is [`matlab/generate_epa_ofdm_dataset.m`](matlab/generate_epa_ofdm_dataset.m); imported splits are under `data/matlab_epa7_<count>pilots/`.
+
+## 2. AttRNet base-paper replication
+
+AttRNet-FC and AttRNet-Conv are trained to map the compact LS pilot grid to the full `[2, 72, 14]` channel. The implementation uses eight convolutional feature channels, three attention residual blocks, bilinear upsampling, and a 36×7 output convolution. The attention variants differ in their channel-attention excitation layers.
+
+The reported test metric is complex-channel MSE: squared real and imaginary errors are summed per resource element, then averaged across the test samples and output grid. The table shows the completed 24- and 48-pilot EPA7 test results.
 
 | Pilots | Model | 0 dB | 5 dB | 10 dB | 15 dB | 20 dB |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15,172 +32,115 @@ The baseline has been trained and evaluated for both attention variants at both 
 | 48 | AttRNet-FC | 0.0389337 | 0.0161118 | 0.00757006 | 0.00442765 | 0.00313416 |
 | 48 | AttRNet-Conv | 0.0389175 | 0.0161130 | 0.00756809 | 0.00442008 | 0.00312695 |
 
-These are test MSE values from the saved runs in `runs/corrected_*`. The expected trend is present: MSE decreases as SNR increases, and the 48-pilot models perform better than the corresponding 24-pilot models. FC and Conv attention perform similarly for a fixed pilot count.
+The paper's MSE values in the comparison plots are digitized approximations from its figures, not tabulated source data. Our results are simulation results on this project's generated test splits. Per-SNR values, approximate paper points, and checkpoint references are in [`paper_vs_simulation_metrics.csv`](paper_vs_simulation_metrics.csv).
 
-The values are below the paper's approximate digitized values at 0–15 dB and above them at 20 dB for all four configurations. The paper values are readings from Figures 5–6, not tabulated source data. This remaining mismatch is a replication discrepancy, not evidence of improved performance. The original authors' dataset and exact pilot locations are unavailable, and simulation, noise, target, and preprocessing details may differ. See [`paper_vs_simulation_metrics.csv`](paper_vs_simulation_metrics.csv) for the point-by-point reference, relative differences, and checkpoint paths.
+### AttRNet MSE plots
 
-#### MSE-versus-SNR plots
+![24-pilot AttRNet-FC: paper and simulation MSE](runs/corrected_fc_24/comparison.png)
 
-Each plot compares the paper's digitized MSE values (dashed) with this project's test-set MSE (solid) at each SNR.
+![24-pilot AttRNet-Conv: paper and simulation MSE](runs/corrected_conv_24/comparison.png)
 
-**24 pilots — AttRNet-FC**
+![48-pilot AttRNet-FC: paper and simulation MSE](runs/corrected_fc_48/comparison.png)
 
-![24 pilots, AttRNet-FC: paper and simulation MSE versus SNR](runs/corrected_fc_24/comparison.png)
+![48-pilot AttRNet-Conv: paper and simulation MSE](runs/corrected_conv_48/comparison.png)
 
-**24 pilots — AttRNet-Conv**
+Training and evaluation entry points are [`train.py`](train.py) and [`evaluate.py`](evaluate.py). The best validation-MSE checkpoints are saved under `runs/corrected_*`.
+The completed AttRNet runs used 100 epochs, Adam with learning rate `1e-3`, and batch size 128.
 
-![24 pilots, AttRNet-Conv: paper and simulation MSE versus SNR](runs/corrected_conv_24/comparison.png)
+## 3. PACE-Net implementation
 
-**48 pilots — AttRNet-FC**
+PACE-Net (Pilot-Attention Coefficient Estimator) estimates the full channel from noisy LS pilot values **and their time-frequency coordinates**. It estimates a channel from the supplied pilot pattern; it does not select or move pilot locations.
 
-![48 pilots, AttRNet-FC: paper and simulation MSE versus SNR](runs/corrected_fc_48/comparison.png)
+The model has two estimation branches:
 
-**48 pilots — AttRNet-Conv**
+1. **Latent coefficient and basis branch:** pilot tokens are encoded with self-attention. Eighteen learned latent queries decode complex coefficients arranged as 6 delay components by 3 Doppler components. Learned frequency and time bases expand those coefficients into a `[72, 14]` channel estimate.
+2. **Attention-guided LS branch:** queries for all 1008 output-grid positions attend to the encoded pilots. Their per-head weights combine the original complex LS observations into another full-grid estimate.
 
-![48 pilots, AttRNet-Conv: paper and simulation MSE versus SNR](runs/corrected_conv_48/comparison.png)
+A global pilot context conditions the grid queries and a gate that fuses the two estimates. A small convolutional residual network refines the fused channel. The output is `[B, 2, 72, 14]`, with real and imaginary components on the channel axis.
 
-### Pilot-overhead study: Uniform vs joint learned pilots
+### PACE-Net architecture diagram
 
-All four pilot budgets have now been evaluated with AttRNet-FC. The learned layout is obtained by jointly training a pilot selector and an FC estimator; that discrete mask is then frozen, and a fresh FC estimator is trained from scratch. Uniform and learned masks therefore receive the same fresh-estimator protocol. The 16-pilot case uses three estimator seeds; 12, 24, and 48 pilots use seed 2025.
+The image shows the 24-pilot example. Detailed tensor shapes, layer-by-layer operation, model purposes, and implementation notes are in [`PACENET.md`](PACENET.md).
 
-The table reports NMSE averaged equally over the five test SNRs (0, 5, 10, 15, and 20 dB). Each test SNR has 800 examples. Lower is better.
+![PACE-Net reference architecture](results/figures/PACE_Net_reference-1.png)
 
-| Pilots | Overhead | Uniform mean NMSE | Joint-mask mean NMSE | Reduction vs Uniform |
-| ---: | ---: | ---: | ---: | ---: |
-| 12 | 1.19% | 0.160574 | 0.156954 | 2.25% |
-| 16 | 1.59% | 0.137874 | 0.128526 | 6.78% |
-| 24 | 2.38% | 0.103082 | 0.090452 | 12.25% |
-| 48 | 4.76% | 0.069275 | 0.059138 | 14.63% |
+The default `pace_s` configuration uses token width 16, four attention heads, two pilot encoder blocks, one latent decoder block, six delay basis vectors, three Doppler basis vectors, both estimation branches, and residual refinement. It has 11,457 trainable parameters. The project implementation is in [`attrnet_ofdm/pacenet.py`](attrnet_ofdm/pacenet.py).
 
-The joint-mask mean is lower at every budget. At 12 pilots, however, it is slightly worse than Uniform at 0 and 5 dB; its improvement is at 10 to 20 dB. Results for 12, 24, and 48 pilots are single-seed comparisons. The 16-pilot results average three seeds and are retained as the reproducibility check. Treat the other gains as promising results that still need repeated-seed confirmation.
+### PACE-Net training setup
 
-#### NMSE versus SNR
+PACE-Net was trained on the same MATLAB EPA7 datasets and train/validation/test splits as AttRNet. The completed 24- and 48-pilot runs used seed 2025, 100 epochs, batch size 128, AdamW with learning rate `1e-3` and weight decay `1e-2`, dropout 0.1, five warmup epochs followed by cosine decay. The best checkpoint is selected using the mean validation MSE across SNR groups, then evaluated on the held-out test split.
 
-Error bars show sample standard deviation across estimator seeds where multiple seeds were run.
+Training and evaluation scripts are [`train_pacenet.py`](train_pacenet.py) and [`evaluate_pacenet.py`](evaluate_pacenet.py). Run artifacts are under `runs/pacenet_24_pace_s_seed2025/` and `runs/pacenet_48_pace_s_seed2025/`.
 
-![12 pilots, Uniform vs joint learned mask with fresh FC AttRNet](results/figures/nmse_snr_12_uniform_vs_joint_fresh_fc.png)
+### PACE-Net comparison with AttRNet
 
-![16 pilots, Uniform vs joint learned mask with fresh FC AttRNet](results/figures/nmse_snr_16_uniform_vs_joint_fresh_fc.png)
+Each table compares models at the same pilot budget on the same EPA7 test split, using the same complex-MSE convention. These are single-seed results.
 
-![24 pilots, Uniform vs joint learned mask with fresh FC AttRNet](results/figures/nmse_snr_24_uniform_vs_joint_fresh_fc.png)
+#### 24 pilots
 
-![48 pilots, Uniform vs joint learned mask with fresh FC AttRNet](results/figures/nmse_snr_48_uniform_vs_joint_fresh_fc.png)
+| SNR | PACE-Net | AttRNet-FC | AttRNet-Conv |
+| ---: | ---: | ---: | ---: |
+| 0 dB | 0.062603 | 0.065501 | 0.065502 |
+| 5 dB | 0.024404 | 0.025519 | 0.025524 |
+| 10 dB | 0.009953 | 0.011482 | 0.011486 |
+| 15 dB | 0.004236 | 0.006338 | 0.006349 |
+| 20 dB | 0.002119 | 0.004498 | 0.004511 |
 
-#### Aggregate result across pilot budgets
+![24-pilot EPA7 test MSE versus SNR for PACE-Net and AttRNet](results/figures/pacenet_vs_attrnet_24pilots.png)
 
-![Mean test NMSE versus pilot budget for Uniform and joint learned pilots](results/figures/aggregate_nmse_pilot_count_uniform_vs_joint_fresh_fc.png)
+PACE-Net has lower MSE than both AttRNet variants at all five SNRs in this run. Its reduction versus AttRNet-FC ranges from 4.4% at 0–5 dB to 52.9% at 20 dB. Exact values are in [`results/pacenet_vs_attrnet_24pilots.csv`](results/pacenet_vs_attrnet_24pilots.csv).
 
-#### Pilot locations
+#### 48 pilots
 
-Blue squares show Uniform pilot positions; orange crosses show the learned joint mask. Axes cover the 72-subcarrier by 14-symbol grid.
+| SNR | PACE-Net | AttRNet-FC | AttRNet-Conv |
+| ---: | ---: | ---: | ---: |
+| 0 dB | 0.034932 | 0.038934 | 0.038917 |
+| 5 dB | 0.014734 | 0.016112 | 0.016113 |
+| 10 dB | 0.006164 | 0.007570 | 0.007568 |
+| 15 dB | 0.002739 | 0.004428 | 0.004420 |
+| 20 dB | 0.001425 | 0.003134 | 0.003127 |
 
-![12 pilot locations: Uniform and joint learned](results/figures/pilot_locations_uniform_vs_joint_12.png)
+![48-pilot EPA7 test MSE versus SNR for PACE-Net and AttRNet](results/figures/pacenet_vs_attrnet_48pilots.png)
 
-![16 pilot locations: Uniform and joint learned](results/figures/pilot_locations_uniform_vs_joint_16.png)
+PACE-Net has lower MSE than both AttRNet variants at all five SNRs in this run. Its reduction versus AttRNet-FC ranges from 8.6% at 5 dB to 54.5% at 20 dB. Exact values are in [`results/pacenet_vs_attrnet_48pilots.csv`](results/pacenet_vs_attrnet_48pilots.csv).
 
-![24 pilot locations: Uniform and joint learned](results/figures/pilot_locations_uniform_vs_joint_24.png)
+These results show the observed performance for the saved checkpoints and test split; they do not establish seed-independent gains or identify which PACE-Net component causes the difference. Multiple seeds and component ablations would be needed for those conclusions.
 
-![48 pilot locations: Uniform and joint learned](results/figures/pilot_locations_uniform_vs_joint_48.png)
+## 4. Channel-robustness experiments
 
-#### Pilot-reduction workflow
+The robustness protocol trains each estimator on EPA7 and tests its saved checkpoint without retraining on EPA2, EPA4, and EPA7 test data. Each condition has 800 samples at each of 0, 5, 10, 15, and 20 dB. AttRNet and PACE-Net results are reported separately, with separate metrics and plots.
 
-```mermaid
-flowchart TD
-    A[Training split: clean channel H and sample SNR] --> B[Regenerate noisy LS candidates at all 72 x 14 resource elements]
+EPA2 and EPA4 in this project use the first two and four EPA taps as custom profiles because the paper does not describe how those variants were generated. EPA7 uses MATLAB LTE Toolbox's EPA profile. Results for these custom EPA2/EPA4 assumptions should not be interpreted as a complete specification of the paper's unpublished channel setup.
 
-    subgraph Selector[Joint pilot selector: budget K]
-        C[Trainable score logit for each of 1008 locations] --> D[Bounded-sigmoid soft top-K relaxation]
-        D --> E[Hard top-K mask in forward pass]
-        E --> F[Exactly K selected pilot positions]
-        D -. straight-through gradient .-> C
-    end
+### AttRNet robustness
 
-    B --> G[Apply selected mask to LS grid; zero-fill all other locations]
-    F --> G
-    G --> H[Input tensor: real and imaginary channels, 72 x 14]
+AttRNet results are in [`results/robustness_metrics.csv`](results/robustness_metrics.csv). The plots are saved individually for FC/Conv and pilot budget under `results/robustness_figures/`.
 
-    H --> I[AttRNet model]
-    I --> J[Estimated full complex channel H-hat]
+| AttRNet model | 24 pilots | 48 pilots |
+| --- | --- | --- |
+| FC | [EPA robustness plot](results/robustness_figures/robustness_fc_24pilots.png) | [EPA robustness plot](results/robustness_figures/robustness_fc_48pilots.png) |
+| Conv | [EPA robustness plot](results/robustness_figures/robustness_conv_24pilots.png) | [EPA robustness plot](results/robustness_figures/robustness_conv_48pilots.png) |
 
-    J --> K[Full-grid MSE against target channel]
-    K -->|backpropagate| C
-    K -->|backpropagate| I
-    J --> L[Validation with discrete top-K mask]
-    L --> M[Save best validation mask]
-    M --> N[Freeze selected pilot positions]
-    N --> O[Train a fresh AttRNet with the learned mask]
-    U[Uniform K-pilot mask] --> V[Train a fresh AttRNet with Uniform pilots]
-    O --> W[Untouched test set: NMSE for each SNR]
-    V --> W
-    W --> X[Compare pilot overhead and channel-estimation accuracy]
-```
+### PACE-Net robustness
 
-The selector fits the training split and uses validation NMSE to choose its discrete mask; test data is not loaded during selector training. The fresh estimators are selected by validation MSE and evaluated on the held-out test split. Since imported MATLAB files do not store noisy LS observations at omitted positions, candidate observations are regenerated from saved clean channels using the generator's QPSK/AWGN convention. This is a controlled observation-generation assumption, not a measurement recorded in the original MATLAB files.
+PACE-Net results are in [`results/pacenet_robustness_metrics.csv`](results/pacenet_robustness_metrics.csv). These are reported independently from AttRNet robustness results. PACE-Net MSE decreases as SNR increases for both pilot budgets; on these generated profiles, EPA2/EPA4 MSE is below EPA7 MSE across the tested SNR points. The full per-SNR values are in the CSV.
 
-Raw per-seed/per-SNR results are in `results/reproducibility_all_budgets.csv`; means and standard deviations are in `results/reproducibility_all_budgets_summary.csv`. The 12-, 24-, and 48-pilot masks are in `results/pilot_indices/joint_*.npy`. The 16-pilot mask and its three-seed candidate checkpoint, config, and test metrics are preserved under `results/candidate_joint_16/`.
+![PACE-Net 24-pilot robustness across EPA2, EPA4, and EPA7](results/robustness_figures/pacenet_robustness_24pilots.png)
 
-### Next work
+![PACE-Net 48-pilot robustness across EPA2, EPA4, and EPA7](results/robustness_figures/pacenet_robustness_48pilots.png)
 
-- Optional follow-up: measure seed-to-seed variability for the completed 12-, 24-, and 48-pilot comparisons.
-- Benchmark a lightweight residual Transformer with time-frequency position information against AttRNet under matched conditions.
-- Explore the IRS-assisted OFDM extension, including cascaded-channel estimation and IRS phase configuration.
-- Compare estimation accuracy alongside parameter count, FLOPs, and inference time.
+Robustness data are generated by [`matlab/generate_robustness_dataset.m`](matlab/generate_robustness_dataset.m). The MATLAB commands and separate evaluator commands are documented in [`matlab/README.md`](matlab/README.md). Python robustness evaluators are [`evaluate_robustness.py`](evaluate_robustness.py) and [`evaluate_pacenet_robustness.py`](evaluate_pacenet_robustness.py).
 
-All pilot-budget runs documented above are complete. The remaining bullets are optional follow-up or future research.
+## 5. Next direction: IRS-assisted SISO channel estimation
 
-## Model and data
+The next planned extension is to adapt the PACE-Net channel-estimation workflow to an IRS-assisted SISO link. This work has not been implemented or evaluated in the current project yet. Planned work is to define the direct and RIS-reflected channel model, generate matched pilot observations and full-channel targets, train the estimator on the resulting data, and compare performance against the current non-IRS SISO case. Results from the cloned reference repository's separate RIS workflow are not results of this project.
 
-The model takes real and imaginary LS pilot estimates as two input channels and predicts the full 72 × 14 complex channel grid. Each attention block uses global average pooling to summarize learned convolution feature maps and produces one attention weight per feature channel; these weights do not correspond directly to individual pilot positions.
+## Dataset, training, and model references
 
-The implementation uses a stem convolution, three attention residual blocks, a 3 × 3 feature convolution, bilinear upsampling, and a 36 × 7 output convolution. The paper does not specify padding for the final layer, so this implementation uses same-size asymmetric padding to preserve the 72 × 14 output. AttRNet-FC uses fully connected attention excitation layers; AttRNet-Conv uses 1 × 1 convolutional excitation layers.
-
-The current eight-feature implementation has 10,254 trainable parameters, including the post-block 3 × 3 feature convolution. The mid-semester presentation lists 9,670; reconcile the parameter-count convention and whether that feature convolution was included before using that figure as a paper-matched count.
-
-The MATLAB dataset generator uses `lteFadingChannel` with the 3GPP EPA 7-path profile, 2.5 GHz carrier, 50 km/h motion, and derived maximum Doppler of about 115.82 Hz. Each pilot-count dataset has 20,000 samples split into 12,000 training, 4,000 validation, and 4,000 test samples. SNRs 0, 5, 10, 15, and 20 dB are equally allocated. Pilot coordinates and equal SNR allocation are explicit reproduction choices because the paper does not disclose them.
-
-For details of the generated arrays and assumptions, see [`DATA_GENERATION_README.md`](DATA_GENERATION_README.md) and [`matlab/README.md`](matlab/README.md).
-
-## Reproduce the original paper baselines
-
-These commands reproduce the original AttRNet paper baselines; they are separate from the completed Uniform-versus-joint pilot-overhead experiments above. From this directory, activate a Python environment with the packages in `requirements.txt`. MATLAB datasets and imported NumPy splits for the 24- and 48-pilot baseline are already present in this workspace. To generate 12- or 16-pilot MATLAB datasets, run `generate_epa_ofdm_dataset(12, 'epa7_12pilots_matlab.mat')` or `generate_epa_ofdm_dataset(16, 'epa7_16pilots_matlab.mat')` in MATLAB Online, then import them with:
-
-```powershell
-python import_matlab_dataset.py --mat-file epa7_12pilots_matlab.mat --output data/matlab_epa7_12pilots
-python import_matlab_dataset.py --mat-file epa7_16pilots_matlab.mat --output data/matlab_epa7_16pilots
-```
-
-Alternatively, generate them with the Python simulator:
-
-```powershell
-python simulate_data.py --output data/epa7_12pilots --pilots 12
-python simulate_data.py --output data/epa7_16pilots --pilots 16
-```
-
-To train on either dataset, choose its pilot count and data directory, for example `python train.py --model fc --pilots 12 --data-dir data/matlab_epa7_12pilots --epochs 100 --output runs/fc_12pilots`. The existing baseline commands are:
-
-Train each baseline configuration:
-
-```powershell
-python train.py --model fc --pilots 24 --data-dir data/matlab_epa7_24pilots --epochs 100 --output runs/corrected_fc_24
-python train.py --model conv --pilots 24 --data-dir data/matlab_epa7_24pilots --epochs 100 --output runs/corrected_conv_24
-python train.py --model fc --pilots 48 --data-dir data/matlab_epa7_48pilots --epochs 100 --output runs/corrected_fc_48
-python train.py --model conv --pilots 48 --data-dir data/matlab_epa7_48pilots --epochs 100 --output runs/corrected_conv_48
-```
-
-Evaluate a checkpoint on the held-out test set and update the CSV. Repeat with each checkpoint and its matching data directory:
-
-```powershell
-python evaluate.py --checkpoint runs/corrected_fc_24/best.pt --data-dir data/matlab_epa7_24pilots --split test --comparison-csv paper_vs_simulation_metrics.csv
-```
-
-Evaluation prints overall and per-SNR MSE and saves a paper-style log-MSE comparison plot beside the checkpoint. Use `--plot path/to/plot.png` to choose a plot path.
-
-## Repository map
-
-- `attrnet_ofdm/model.py`: AttRNet-FC and AttRNet-Conv architectures.
-- `attrnet_ofdm/data.py`: EPA channel/pilot utilities and saved-dataset loader.
-- `matlab/generate_epa_ofdm_dataset.m`: MATLAB waveform-level EPA data generator.
-- `import_matlab_dataset.py`: converts MATLAB v7.3 files into NumPy splits.
-- `train.py` and `evaluate.py`: training, per-SNR test metrics, and paper comparisons.
-- `paper_vs_simulation_metrics.csv`: approximate paper references and current baseline test results.
-- `runs/corrected_*`: baseline checkpoints, configurations, and comparison plots.
+- [`DATA_GENERATION_README.md`](DATA_GENERATION_README.md): dataset assumptions, shapes, SNR allocation, and Python simulator.
+- [`matlab/README.md`](matlab/README.md): MATLAB generation and robustness commands.
+- [`attrnet_ofdm/model.py`](attrnet_ofdm/model.py): AttRNet-FC and AttRNet-Conv.
+- [`attrnet_ofdm/pacenet.py`](attrnet_ofdm/pacenet.py): PACE-Net model and configuration presets.
+- [`PACENET.md`](PACENET.md): complete PACE-Net architecture walkthrough and flowchart.
+- `runs/corrected_*`: AttRNet checkpoints, configs, and paper-comparison plots.
+- `runs/pacenet_*`: PACE-Net checkpoints, configs, training logs, and test metrics.
