@@ -25,6 +25,26 @@ The paper does not publish its pilot indices, MATLAB seed, or SNR allocation.
 The choices in the script are therefore reproducible defaults, not claims about
 the authors' unpublished implementation.
 
+## Generate an IRS-assisted OFDM dataset
+
+The separate `gen_ris_ofdm_dataset_v4.m` generator creates a statistical
+frequency-domain TDL dataset for an IRS-assisted SISO link. In MATLAB, run:
+
+```matlab
+out = gen_ris_ofdm_dataset_v4();
+save('ris_ofdm_dataset_v4_global.mat', '-struct', 'out', '-v7.3');
+```
+
+The defaults are 20,000 samples, a 72-by-14 resource grid, 64 RIS elements,
+24 pilots, balanced SNR values from 0 to 20 dB, and a 60/20/20 train,
+validation, and test split. The model combines a direct channel with the
+RIS-cascaded BS-to-RIS-to-user channel. The RIS phases are random and fixed
+within each frame. Global normalization is calculated from training samples
+only. See the root README's IRS-assisted section for the full assumptions and
+the Python import, PACE-Net training, evaluation, and classical-baseline
+commands. This generator is independent of LTE Toolbox and does not simulate
+waveform-level CP/ISI/ICI or geometric path loss.
+
 ## Generate robustness test sets
 
 `generate_robustness_dataset.m` creates test-only datasets for EPA2, EPA4,
