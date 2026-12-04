@@ -1,6 +1,6 @@
 # OFDM Channel Estimation: AttRNet and PACE-Net
 
-This project reproduces AttRNet-FC and AttRNet-Conv from Gao et al., *Deep Residual Learning With Attention Mechanism for OFDM Channel Estimation*, and implements PACE-Net as a second channel estimator. Work so far covers dataset generation, AttRNet replication, PACE-Net training and comparison, and EPA channel-robustness experiments. The next planned direction is IRS-assisted SISO channel estimation.
+This project reproduces AttRNet-FC and AttRNet-Conv from Gao et al., *Deep Residual Learning With Attention Mechanism for OFDM Channel Estimation*, implements PACE-Net, and evaluates additional channel-estimation baselines. Work so far covers MATLAB dataset generation, AttRNet replication, PACE-Net training and comparison, ReEsNet, ChannelNet and Channelformer baseline comparisons, and EPA channel-robustness experiments. Baseline comparisons are available for 24 and 48 pilots; this README highlights the 48-pilot baseline chart. See [`BASELINES.md`](BASELINES.md) for baseline sources, adaptations, and training details. The next planned direction is IRS-assisted SISO channel estimation.
 
 ## 1. Dataset generation
 
@@ -105,6 +105,23 @@ PACE-Net has lower MSE than both AttRNet variants at all five SNRs in this run. 
 PACE-Net has lower MSE than both AttRNet variants at all five SNRs in this run. Its reduction versus AttRNet-FC ranges from 8.6% at 5 dB to 54.5% at 20 dB. Exact values are in [`results/pacenet_vs_attrnet_48pilots.csv`](results/pacenet_vs_attrnet_48pilots.csv).
 
 These results show the observed performance for the saved checkpoints and test split; they do not establish seed-independent gains or identify which PACE-Net component causes the difference. Multiple seeds and component ablations would be needed for those conclusions.
+
+### Baseline comparison: 48 pilots
+
+The following chart compares ChannelNet, ReEsNet, Channelformer, AttRNet-FC, AttRNet-Conv, and PACE-Net on the same 48-pilot EPA7 test split. Each SNR point uses 800 test samples. The plotted metric is complex-channel MSE, with squared real and imaginary errors summed. The per-SNR values are in [`results/baselines/comparison_48pilots.csv`](results/baselines/comparison_48pilots.csv).
+
+![48-pilot EPA7 test MSE comparison for all evaluated models](results/baselines/figures/mse_snr_48pilots.png)
+
+| Model | Mean MSE across five SNRs | MSE at 20 dB |
+| --- | ---: | ---: |
+| ChannelNet | 0.021264 | 0.003169 |
+| ReEsNet | 0.013150 | 0.001822 |
+| Channelformer | 0.015114 | 0.003578 |
+| AttRNet-FC | 0.014035 | 0.003134 |
+| AttRNet-Conv | 0.014029 | 0.003127 |
+| PACE-Net | **0.011999** | **0.001425** |
+
+These are single-run results from the saved checkpoints. PACE-Net has the lowest mean MSE and 20 dB MSE in this comparison; the table does not establish seed-independent performance. The full per-SNR comparison and model sample counts are recorded in the linked CSV.
 
 ## 4. Channel-robustness experiments
 
